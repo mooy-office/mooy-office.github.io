@@ -1,65 +1,63 @@
 /* ───────────────────────────────────────────────
    ONVIBE STUDIO · 온바이브 스튜디오 — app.js
-   비밀번호 잠금 화면 + Firebase Realtime Database
-   동기화가 가능한 빈 업무 대시보드입니다.
+   비밀번호 잠금 → 암호화된 DB 설정 복호화 → Firebase 실시간 동기화
+   화면에는 코드에 박힌 업무 데이터가 없습니다. 모두 DB(studio.json)에서 읽습니다.
    ─────────────────────────────────────────────── */
 (function () {
   'use strict';
 
-  /* ── 설정 ───────────────────────────────── */
-  // Firebase Realtime Database 주소를 여기에 고정해 둘 수 있어요.
-  // 예: const FIREBASE_DB_URL = 'https://YOUR-PROJECT-default-rtdb.firebaseio.com';
-  const FIREBASE_DB_URL = '';
-
-  // 비밀번호는 평문이 아니라 SHA-256 해시로만 비교합니다.
-  // 잠금 해제 상태는 sessionStorage에만 보관합니다.
+  /* ── 잠금 · 암호화 설정 ───────────────────── */
+  // 비밀번호는 평문으로 두지 않고 SHA-256 해시로만 비교합니다.
   const LOCK_HASH = '49df9bcdc4525530de9dbd9e677fe9e4897a1fe9b32e42ef1f9da60501739a00';
-  const LOCK_SESSION_KEY = 'onvibe-studio-unlocked-v1';
+  const LOCK_SESSION_KEY = 'onvibe-studio-unlocked-v2';
+  const DB_SESSION_KEY = 'onvibe-studio-endpoint-v2';
 
-  const STORAGE_KEY = 'onvibe-studio-state-v2';
-  const LEGACY_STORAGE_KEY = 'onvibe-studio-state-v1';
-  const DB_URL_KEY = 'onvibe-studio-db-url';
+  // DB 주소(비밀 경로 포함)는 PBKDF2(비밀번호) + AES-GCM 으로 암호화해 두었습니다.
+  // 잠금 화면에서 비밀번호가 맞으면 그 자리에서 복호화되어 sessionStorage에만 남습니다.
+  const ENCRYPTED_DB_CONFIG = {
+    v: 1,
+    kdf: 'PBKDF2-SHA-256',
+    iter: 310000,
+    salt: 'Gbzx/asCT+4LL9++XSBL7Q==',
+    iv: 'pM3ErjjiZW1R95Um',
+    ct: 'ZOVNrIzwW2ggC5vQpMEima6zEhrruhp2R5gydLUfV4cSVswVz/2HGMek3dkUsQRL2xTwgNQZYQIJ/Ec5z6a4MvYVHTdGXE56Z4RfRpOofuLWvJzCBw3PWNrqZz5khlCZD2i8EONWQN5gjr0=',
+  };
+
   const POLL_MS = 5000;
   const APP_URL = 'https://mooy-office.github.io/';
 
-  /* ── 기본 데이터는 비워 둡니다 ───────────── */
-  const DEFAULT_AGENTS = {};
-  const CHECKLIST = [];
-  const TODAY_TASKS = [];
-  const DEFAULT_MESSAGES = {};
+  /* ── 공간 정의 ───────────────────────────── */
+  const ROOMS = [
+    { key: 'office', icon: '🪑', title: '대표실', desc: '대표 · 최종 결정과 결재', tab: 'office', cls: 'room-office' },
+    { key: 'content', icon: '🎬', title: '콘텐츠팀', desc: '콘텐츠 기획 · 제작', tab: 'content', cls: 'room-content' },
+    { key: 'deals', icon: '🤝', title: '공구·협업팀', desc: '제안 · 계약 · 진행 관리', tab: 'deals', cls: 'room-deals' },
+    { key: 'finance', icon: '🏠', title: '재무·숙소팀', desc: '정산 · 세금계산서 · 숙소 운영', tab: 'finance', cls: 'room-finance' },
+  ];
 
-  const PEOPLE = {
-    me: { name: '대표', short: '대', avatarClass: 'av-me' },
-    pickle: { name: 'AI 비서 1', short: '1', avatarClass: 'av-pickle' },
-    yuju: { name: 'AI 비서 2', short: '2', avatarClass: 'av-yuju' },
-    claude: { name: 'AI 비서 3', short: '3', avatarClass: 'av-claude' },
+  const AVATAR_CLASS = {
+    me: 'av-me',
+    pickle: 'av-pickle',
+    yuju: 'av-yuju',
+    claude: 'av-claude',
   };
 
   const AUTHOR_ALIASES = {
-    pickle: 'pickle',
-    yuju: 'yuju',
-    claude: 'claude',
-    me: 'me',
-    '대표': 'me',
-    '대표(나)': 'me',
-    '나': 'me',
+    pickle: 'pickle', dovid: 'pickle', '도비드돌쇠': 'pickle', '도비드': 'pickle',
+    yuju: 'yuju', muse: 'yuju', '유주': 'yuju',
+    claude: 'claude', '클로드': 'claude',
+    me: 'me', '대표': 'me', '대표(나)': 'me', '나': 'me',
   };
 
-  const SHORT_NAME = { me: '대표', pickle: '비서 1', yuju: '비서 2', claude: '비서 3' };
+  const TONE_CLASSES = { lav: 'lav', mint: 'mint', pink: 'pink', amber: 'amber', gray: 'gray' };
 
   /* ── 유틸 ───────────────────────────────── */
   const $ = function (sel, root) { return (root || document).querySelector(sel); };
-  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function text(v) { return typeof v === 'string' ? v : (v == null ? '' : String(v)); }
+
   function statusText(status) {
     if (status === 'working') return '일하는 중';
     if (status === 'done') return '완료';
     return '대기 중';
-  }
-  function normalizeUrl(u) {
-    return String(u == null ? '' : u).trim().replace(/\/+$/, '');
-  }
-  function validDbUrl(u) {
-    return /^https:\/\/[a-z0-9][a-z0-9.-]*\.(firebaseio\.com|firebasedatabase\.app)$/i.test(u);
   }
 
   const kstDateFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -70,113 +68,173 @@
   function timeLabel(ts) { return kstTimeFmt.format(new Date(ts)); }
 
   function normalizeAuthor(a) {
-    const raw = String(a == null ? '' : a).trim();
+    const raw = text(a).trim();
     if (!raw) return 'claude';
     const low = raw.toLowerCase();
     if (AUTHOR_ALIASES[low]) return AUTHOR_ALIASES[low];
     if (AUTHOR_ALIASES[raw]) return AUTHOR_ALIASES[raw];
     return raw.slice(0, 40);
   }
-  function personOf(author) {
-    const key = String(author || '');
-    if (PEOPLE[key]) return PEOPLE[key];
-    return { name: key || 'AI', short: (key || 'A').slice(0, 1).toUpperCase(), avatarClass: 'av-other' };
+
+  // Firebase 는 배열을 {0:{},1:{}} 형태로 돌려주므로 배열/객체를 모두 받아 목록으로 만듭니다.
+  function toList(node) {
+    if (!node) return [];
+    if (Array.isArray(node)) {
+      return node
+        .map(function (v, i) { return (v && typeof v === 'object') ? { id: String(i), v: v } : null; })
+        .filter(Boolean);
+    }
+    if (typeof node !== 'object') return [];
+    return Object.keys(node)
+      .map(function (k) {
+        const v = node[k];
+        return (v && typeof v === 'object') ? { id: k, v: v } : null;
+      })
+      .filter(Boolean);
+  }
+
+  function sortByOrder(items) {
+    return items.slice().sort(function (a, b) {
+      const ao = Number(a.v.order); const bo = Number(b.v.order);
+      const av = isFinite(ao) ? ao : (Number(a.v.ts) || 0);
+      const bv = isFinite(bo) ? bo : (Number(b.v.ts) || 0);
+      return av - bv;
+    });
   }
 
   /* ── 상태 ───────────────────────────────── */
-  function defaultState() {
-    const checks = {};
-    CHECKLIST.forEach(function (c) { checks[c.id] = false; });
-    return { messages: clone(DEFAULT_MESSAGES), checks: checks, agents: clone(DEFAULT_AGENTS) };
+  let state = emptyState();
+  let endpoint = '';      // 복호화된 DB 주소 (비밀 경로 포함)
+  let online = false;
+  let lastRemoteRaw = '';
+  let pollTimer = null;
+  let syncState = 'locked';
+  let selectedAuthor = 'me';
+  let officeStarted = false;
+  let chipsSignature = '';
+
+  function emptyState() {
+    return {
+      agents: {},
+      messages: {},
+      checklist: [],
+      checks: {},
+      tasks: [],
+      content: [],
+      deals: [],
+      finance: [],
+      meta: {},
+    };
   }
 
   function normalizeState(data) {
-    const base = defaultState();
-    if (!data || typeof data !== 'object') return base;
-    const out = { messages: {}, checks: Object.assign({}, base.checks), agents: Object.assign({}, base.agents) };
+    const out = emptyState();
+    if (!data || typeof data !== 'object') return out;
+
+    toList(data.agents).forEach(function (x) {
+      const v = x.v;
+      const status = (v.status === 'working' || v.status === 'done' || v.status === 'idle') ? v.status : 'idle';
+      out.agents[x.id] = {
+        name: text(v.name) || x.id,
+        tag: text(v.tag) || 'AI',
+        role: text(v.role),
+        status: status,
+        statusLabel: text(v.statusLabel) || statusText(status),
+        room: text(v.room) || 'office',
+        short: text(v.short),
+        order: Number(v.order) || 0,
+      };
+    });
 
     if (data.messages && typeof data.messages === 'object') {
       Object.keys(data.messages).forEach(function (k) {
         const v = data.messages[k];
         if (!v || typeof v !== 'object') return;
-        const text = typeof v.text === 'string' ? v.text.trim() : '';
-        if (!text) return;
+        const body = text(v.text).trim();
+        if (!body) return;
         const ts = Number(v.ts);
         out.messages[k] = {
           author: normalizeAuthor(v.author),
-          text: text.slice(0, 2000),
+          text: body.slice(0, 2000),
           ts: (isFinite(ts) && ts > 0) ? ts : Date.now(),
         };
       });
     }
 
+    out.checklist = sortByOrder(toList(data.checklist)).map(function (x) {
+      return { id: x.id, title: text(x.v.title), desc: text(x.v.desc) };
+    }).filter(function (c) { return c.title; });
+
     if (data.checks && typeof data.checks === 'object') {
       Object.keys(data.checks).forEach(function (k) { out.checks[k] = !!data.checks[k]; });
     }
 
-    if (data.agents && typeof data.agents === 'object') {
-      Object.keys(data.agents).forEach(function (k) {
-        const v = data.agents[k];
-        if (!v || typeof v !== 'object') return;
-        const prev = out.agents[k] || { name: k, tag: 'AI', role: '', status: 'idle', statusLabel: '대기 중' };
-        const status = (v.status === 'working' || v.status === 'done' || v.status === 'idle') ? v.status : prev.status;
-        out.agents[k] = Object.assign({}, prev, {
-          name: v.name || prev.name,
-          tag: v.tag || prev.tag,
-          role: v.role || prev.role,
-          status: status,
-          statusLabel: (typeof v.statusLabel === 'string' && v.statusLabel) ? v.statusLabel : statusText(status),
-        });
-      });
+    function simpleList(node, fields) {
+      return sortByOrder(toList(node)).map(function (x) {
+        const item = { id: x.id };
+        (fields || []).forEach(function (f) { item[f] = text(x.v[f]); });
+        item.order = Number(x.v.order) || 0;
+        item.meta = Array.isArray(x.v.meta) ? x.v.meta.map(text).filter(Boolean)
+          : (x.v.meta && typeof x.v.meta === 'object' ? Object.keys(x.v.meta).map(function (k) { return text(x.v.meta[k]); }).filter(Boolean) : []);
+        item.steps = toList(x.v.steps).map(function (s) {
+          return { b: text(s.v.b), t: text(s.v.t) };
+        }).filter(function (s) { return s.t; });
+        return item;
+      }).filter(function (i) { return i.title; });
     }
+
+    out.tasks = sortByOrder(toList(data.tasks)).map(function (x) {
+      return { id: x.id, who: normalizeAuthor(x.v.who), text: text(x.v.text) };
+    }).filter(function (t) { return t.text; });
+
+    out.content = simpleList(data.content, ['title', 'sub', 'status', 'tone', 'note']);
+    out.deals = simpleList(data.deals, ['title', 'sub', 'status', 'tone', 'note']);
+    out.finance = simpleList(data.finance, ['title', 'sub', 'status', 'tone', 'note']);
+
+    out.meta = (data.meta && typeof data.meta === 'object') ? data.meta : {};
     return out;
   }
 
-  function loadLocalState() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) return normalizeState(JSON.parse(raw));
-    } catch (e) { /* ignore */ }
-    return defaultState();
-  }
-  function saveLocal() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) { /* ignore */ }
-  }
-  function clearLegacyStorage() {
-    try { localStorage.removeItem(LEGACY_STORAGE_KEY); } catch (e) { /* ignore */ }
-  }
-
-  function resolveInitialDbUrl() {
-    let stored = null;
-    try { stored = localStorage.getItem(DB_URL_KEY); } catch (e) { /* ignore */ }
-    return normalizeUrl(stored !== null ? stored : FIREBASE_DB_URL);
-  }
-
-  let state = defaultState();
-  let dbUrl = '';
-  let remoteMode = false;
-  let lastRemoteRaw = '';
-  let pollTimer = null;
-  let syncState = 'local';
-  let selectedAuthor = 'me';
-  let officeStarted = false;
-
-  /* ── 잠금 화면 ───────────────────────────── */
-  async function sha256Hex(text) {
+  /* ── 잠금 화면 · 복호화 ───────────────────── */
+  async function sha256Hex(value) {
     if (!window.crypto || !window.crypto.subtle) throw new Error('crypto-unavailable');
-    const data = new TextEncoder().encode(text);
+    const data = new TextEncoder().encode(value);
     const digest = await window.crypto.subtle.digest('SHA-256', data);
-    return Array.from(new Uint8Array(digest)).map(function (b) {
-      return b.toString(16).padStart(2, '0');
-    }).join('');
+    return Array.from(new Uint8Array(digest)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+
+  function b64ToBytes(b64) {
+    const raw = atob(b64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+
+  async function decryptEndpoint(password) {
+    const cfg = ENCRYPTED_DB_CONFIG;
+    const baseKey = await window.crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(password), { name: 'PBKDF2' }, false, ['deriveKey']
+    );
+    const key = await window.crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: b64ToBytes(cfg.salt), iterations: cfg.iter, hash: 'SHA-256' },
+      baseKey, { name: 'AES-GCM', length: 256 }, false, ['decrypt']
+    );
+    const plain = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: b64ToBytes(cfg.iv) }, key, b64ToBytes(cfg.ct)
+    );
+    const url = new TextDecoder().decode(plain).trim().replace(/\/+$/, '');
+    if (!/^https:\/\/[a-z0-9][a-z0-9.-]*\.(firebaseio\.com|firebasedatabase\.app)(\/[A-Za-z0-9_-]+)?$/i.test(url)) {
+      throw new Error('bad-endpoint');
+    }
+    return url;
   }
 
   function isUnlocked() {
-    try { return sessionStorage.getItem(LOCK_SESSION_KEY) === '1'; } catch (e) { return false; }
+    try {
+      return sessionStorage.getItem(LOCK_SESSION_KEY) === '1' && !!sessionStorage.getItem(DB_SESSION_KEY);
+    } catch (e) { return false; }
   }
-  function markUnlocked() {
-    try { sessionStorage.setItem(LOCK_SESSION_KEY, '1'); } catch (e) { /* ignore */ }
-  }
+
   function showLockScreen() {
     const lock = $('#lockScreen');
     const app = $('#appRoot');
@@ -216,16 +274,42 @@
         if (input) { input.value = ''; input.focus(); }
         return;
       }
-      markUnlocked();
+      let url = '';
+      try {
+        url = await decryptEndpoint(value);
+      } catch (err) {
+        setLockError('연결 설정을 열지 못했습니다. 비밀번호를 다시 확인해 주세요.');
+        if (input) { input.value = ''; input.focus(); }
+        return;
+      }
+      try {
+        sessionStorage.setItem(DB_SESSION_KEY, url);
+        sessionStorage.setItem(LOCK_SESSION_KEY, '1');
+      } catch (err) { /* sessionStorage 막힌 브라우저는 메모리에만 둡니다 */ }
       setLockError('');
       if (input) input.value = '';
       showApp();
-      startOffice();
+      startOffice(url);
     } catch (err) {
-      setLockError('이 브라우저에서는 보안 해시를 사용할 수 없습니다.');
+      setLockError('이 브라우저에서는 잠금 해제를 지원하지 않습니다.');
     } finally {
       if (submit) submit.disabled = false;
     }
+  }
+
+  /* ── 사람 · 아바타 ────────────────────────── */
+  function personOf(author) {
+    const key = String(author || '');
+    if (key === 'me') return { name: '대표', short: '대', avatarClass: 'av-me' };
+    const agent = state.agents[key];
+    if (agent) {
+      return {
+        name: agent.name,
+        short: agent.short || agent.name.slice(0, 1),
+        avatarClass: AVATAR_CLASS[key] || 'av-other',
+      };
+    }
+    return { name: key || 'AI', short: (key || 'A').slice(0, 1).toUpperCase(), avatarClass: 'av-other' };
   }
 
   /* ── 렌더 ───────────────────────────────── */
@@ -237,16 +321,38 @@
     box.appendChild(empty);
   }
 
+  function renderHeader() {
+    const counts = {
+      total: Object.keys(state.agents).length,
+      working: Object.values(state.agents).filter(function (a) { return a.status === 'working'; }).length,
+    };
+    const live = $('#liveLabel');
+    if (live) {
+      live.textContent = counts.total
+        ? 'AI 비서 ' + counts.total + '명 · ' + counts.working + '명 일하는 중'
+        : 'AI 비서 연결 대기';
+    }
+    const sub = $('#heroSub');
+    if (sub) {
+      const updated = Number(state.meta.updatedAt);
+      sub.textContent = counts.total
+        ? '실시간 업무 대시보드 · 마지막 동기화 ' + (isFinite(updated) && updated > 0 ? timeLabel(updated) : '방금')
+        : 'AI 비서 연결 후 데이터가 표시됩니다.';
+    }
+  }
+
   function renderCounts() {
     const agents = Object.values(state.agents);
     const working = agents.filter(function (a) { return a.status === 'working'; }).length;
-    $('#cntWorking').textContent = working + '/' + agents.length;
-    $('#cntToday').textContent = String(TODAY_TASKS.length);
-    const mine = CHECKLIST.filter(function (c) { return !state.checks[c.id]; }).length;
-    $('#cntMine').textContent = String(mine);
-    const mineEl = $('#mineCount'); if (mineEl) mineEl.textContent = String(mine);
-    const todayCount = $('#todayCount'); if (todayCount) todayCount.textContent = TODAY_TASKS.length + '건';
-    $('#cntMemo').textContent = String(Object.keys(state.messages).length);
+    const mine = state.checklist.filter(function (c) { return !state.checks[c.id]; }).length;
+
+    const set = function (sel, val) { const el = $(sel); if (el) el.textContent = val; };
+    set('#cntWorking', working + '/' + agents.length);
+    set('#cntToday', String(state.tasks.length));
+    set('#cntMine', String(mine));
+    set('#mineCount', String(mine));
+    set('#todayCount', state.tasks.length + '건');
+    set('#cntMemo', String(Object.keys(state.messages).length));
   }
 
   function renderAgents() {
@@ -258,8 +364,11 @@
       return;
     }
     strip.innerHTML = '';
+    keys.sort(function (a, b) { return (state.agents[a].order || 0) - (state.agents[b].order || 0); });
     keys.forEach(function (key) {
       const a = state.agents[key];
+      const who = personOf(key);
+
       const chip = document.createElement('article');
       chip.className = 'agent-chip';
       chip.dataset.agent = key;
@@ -269,8 +378,8 @@
       top.className = 'agent-top';
 
       const av = document.createElement('span');
-      av.className = 'agent-avatar ' + (PEOPLE[key] ? PEOPLE[key].avatarClass : 'av-other');
-      av.textContent = PEOPLE[key] ? PEOPLE[key].short : String(key).slice(0, 1).toUpperCase();
+      av.className = 'agent-avatar ' + who.avatarClass;
+      av.textContent = who.short;
 
       const names = document.createElement('div');
       names.className = 'agent-names';
@@ -301,6 +410,27 @@
     });
   }
 
+  function renderChips() {
+    const box = $('#authorChips');
+    if (!box) return;
+    const keys = ['me'].concat(Object.keys(state.agents));
+    const signature = keys.map(function (k) { return k + ':' + personOf(k).name; }).join('|');
+    if (signature === chipsSignature) return;
+    chipsSignature = signature;
+    box.innerHTML = '';
+    keys.forEach(function (key) {
+      const who = personOf(key);
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip' + (key === selectedAuthor ? ' is-active' : '');
+      chip.setAttribute('role', 'radio');
+      chip.setAttribute('aria-checked', key === selectedAuthor ? 'true' : 'false');
+      chip.dataset.author = key;
+      chip.textContent = key === 'me' ? '대표(나)' : who.name;
+      box.appendChild(chip);
+    });
+  }
+
   function renderChat() {
     const list = $('#chatList');
     if (!list) return;
@@ -314,7 +444,7 @@
       .sort(function (a, b) { return a.ts - b.ts; });
 
     if (!msgs.length) {
-      renderEmpty(list, 'AI 비서 연결 후 협업 메모가 표시됩니다.');
+      renderEmpty(list, '아직 협업 메모가 없습니다. 아래에서 첫 보고를 남겨 보세요.');
       return;
     }
 
@@ -369,12 +499,12 @@
   function renderChecklist() {
     const box = $('#checklist');
     if (!box) return;
-    if (!CHECKLIST.length) {
-      renderEmpty(box, 'AI 비서 연결 후 체크리스트가 표시됩니다.');
+    if (!state.checklist.length) {
+      renderEmpty(box, '대표실 체크리스트가 아직 없습니다.');
       return;
     }
     box.innerHTML = '';
-    CHECKLIST.forEach(function (item) {
+    state.checklist.forEach(function (item) {
       const label = document.createElement('label');
       label.className = 'check-item';
 
@@ -386,18 +516,20 @@
       const boxEl = document.createElement('span');
       boxEl.className = 'check-box';
 
-      const text = document.createElement('span');
-      text.className = 'check-text';
+      const body = document.createElement('span');
+      body.className = 'check-text';
       const strong = document.createElement('strong');
       strong.textContent = item.title;
-      const em = document.createElement('em');
-      em.textContent = item.desc;
-      text.appendChild(strong);
-      text.appendChild(em);
+      body.appendChild(strong);
+      if (item.desc) {
+        const em = document.createElement('em');
+        em.textContent = item.desc;
+        body.appendChild(em);
+      }
 
       label.appendChild(input);
       label.appendChild(boxEl);
-      label.appendChild(text);
+      label.appendChild(body);
       box.appendChild(label);
     });
   }
@@ -405,17 +537,17 @@
   function renderTasks() {
     const box = $('#taskList');
     if (!box) return;
-    if (!TODAY_TASKS.length) {
-      renderEmpty(box, 'AI 비서 연결 후 오늘 맡긴 일이 표시됩니다.');
+    if (!state.tasks.length) {
+      renderEmpty(box, '오늘 맡긴 일이 아직 없습니다.');
       return;
     }
     box.innerHTML = '';
-    TODAY_TASKS.forEach(function (t) {
+    state.tasks.forEach(function (t) {
       const row = document.createElement('div');
       row.className = 'task-row';
       const who = document.createElement('span');
-      who.className = 'who ' + t.who;
-      who.textContent = SHORT_NAME[t.who] || t.who;
+      who.className = 'who ' + (t.who || 'other');
+      who.textContent = t.who === 'me' ? '대표' : personOf(t.who).name;
       const txt = document.createElement('span');
       txt.textContent = t.text;
       row.appendChild(who);
@@ -424,18 +556,200 @@
     });
   }
 
+  function renderItemList(selector, items, emptyMessage, goto) {
+    const box = $(selector);
+    if (!box) return;
+    if (!items.length) {
+      renderEmpty(box, emptyMessage);
+      return;
+    }
+    box.innerHTML = '';
+    items.forEach(function (it) {
+      const card = document.createElement('article');
+      card.className = 'item-card';
+
+      const top = document.createElement('div');
+      top.className = 'item-top';
+      const left = document.createElement('div');
+      const title = document.createElement('h3');
+      title.className = 'item-title';
+      title.textContent = it.title;
+      left.appendChild(title);
+      if (it.sub) {
+        const sub = document.createElement('p');
+        sub.className = 'item-sub';
+        sub.textContent = it.sub;
+        left.appendChild(sub);
+      }
+      top.appendChild(left);
+
+      if (it.status) {
+        const badge = document.createElement('span');
+        badge.className = 'status ' + (TONE_CLASSES[it.tone] || 'lav');
+        badge.textContent = it.status;
+        top.appendChild(badge);
+      }
+      card.appendChild(top);
+
+      if (it.note) {
+        const note = document.createElement('p');
+        note.className = 'item-note';
+        note.textContent = it.note;
+        card.appendChild(note);
+      }
+
+      if (it.steps.length) {
+        const tl = document.createElement('div');
+        tl.className = 'timeline';
+        it.steps.forEach(function (s) {
+          const step = document.createElement('span');
+          step.className = 'tl-step';
+          if (s.b) {
+            const b = document.createElement('b');
+            b.textContent = s.b;
+            step.appendChild(b);
+          }
+          step.appendChild(document.createTextNode(s.t));
+          tl.appendChild(step);
+        });
+        card.appendChild(tl);
+      }
+
+      if (it.meta.length) {
+        const meta = document.createElement('div');
+        meta.className = 'item-meta';
+        it.meta.forEach(function (m) {
+          const pill = document.createElement('span');
+          pill.className = 'meta-pill';
+          pill.textContent = m;
+          meta.appendChild(pill);
+        });
+        card.appendChild(meta);
+      }
+
+      box.appendChild(card);
+    });
+    if (goto) {
+      // 목록 아래 공간으로 이동하는 버튼
+      const wrap = document.createElement('div');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'room-enter';
+      btn.dataset.goto = goto.tab;
+      btn.textContent = goto.label;
+      wrap.appendChild(btn);
+      box.appendChild(wrap);
+    }
+  }
+
+  function renderFloor() {
+    const grid = $('#floorGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    const unchecked = state.checklist.filter(function (c) { return !state.checks[c.id]; }).length;
+    const counts = { content: state.content.length, deals: state.deals.length, finance: state.finance.length };
+
+    ROOMS.forEach(function (room) {
+      const card = document.createElement('article');
+      card.className = 'room ' + room.cls;
+
+      const head = document.createElement('div');
+      head.className = 'room-head';
+      const icon = document.createElement('span');
+      icon.className = 'room-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = room.icon;
+      const hwrap = document.createElement('div');
+      const h3 = document.createElement('h3');
+      h3.textContent = room.title;
+      const p = document.createElement('p');
+      p.className = 'room-desc';
+      p.textContent = room.desc;
+      hwrap.appendChild(h3);
+      hwrap.appendChild(p);
+      head.appendChild(icon);
+      head.appendChild(hwrap);
+      card.appendChild(head);
+
+      const people = document.createElement('div');
+      people.className = 'room-people';
+      if (room.key === 'office') {
+        people.appendChild(personPill('me', '대표'));
+      }
+      Object.keys(state.agents).forEach(function (key) {
+        if (state.agents[key].room === room.key) people.appendChild(personPill(key, ''));
+      });
+      if (!people.childNodes.length) {
+        const none = document.createElement('span');
+        none.className = 'meta-pill';
+        none.textContent = '아직 없음';
+        people.appendChild(none);
+      }
+      card.appendChild(people);
+
+      const tags = document.createElement('div');
+      tags.className = 'room-tags';
+      const tagTexts = [];
+      if (room.key === 'office') tagTexts.push('내 차례 ' + unchecked + '건');
+      if (room.key === 'content') tagTexts.push('콘텐츠 ' + counts.content + '건');
+      if (room.key === 'deals') tagTexts.push('진행 ' + counts.deals + '건');
+      if (room.key === 'finance') tagTexts.push('항목 ' + counts.finance + '건');
+      tagTexts.forEach(function (t) {
+        const pill = document.createElement('span');
+        pill.className = 'meta-pill';
+        pill.textContent = t;
+        tags.appendChild(pill);
+      });
+      card.appendChild(tags);
+
+      const enter = document.createElement('button');
+      enter.type = 'button';
+      enter.className = 'room-enter';
+      enter.dataset.goto = room.tab;
+      enter.textContent = room.title + ' 들어가기 →';
+      card.appendChild(enter);
+
+      grid.appendChild(card);
+    });
+  }
+
+  function personPill(key, labelOverride) {
+    const who = personOf(key);
+    const wrap = document.createElement('span');
+    wrap.className = 'person';
+    const av = document.createElement('span');
+    av.className = 'avatar ' + who.avatarClass;
+    av.textContent = who.short;
+    const txt = document.createElement('span');
+    txt.className = 'person-text';
+    const strong = document.createElement('strong');
+    strong.textContent = labelOverride || who.name;
+    const em = document.createElement('em');
+    em.textContent = key === 'me' ? '대표' : (state.agents[key] ? state.agents[key].tag : 'AI');
+    txt.appendChild(strong);
+    txt.appendChild(em);
+    wrap.appendChild(av);
+    wrap.appendChild(txt);
+    return wrap;
+  }
+
   function renderAll() {
+    renderHeader();
     renderCounts();
     renderAgents();
+    renderChips();
     renderChat();
     renderChecklist();
     renderTasks();
+    renderFloor();
+    renderItemList('#contentList', state.content, '콘텐츠팀 현황이 아직 없습니다.', null);
+    renderItemList('#dealsList', state.deals, '공구·협업 현황이 아직 없습니다.', null);
+    renderItemList('#financeList', state.finance, '재무·숙소 현황이 아직 없습니다.', null);
   }
 
   /* ── 탭 ─────────────────────────────────── */
   function activateTab(name) {
-    const tabs = document.querySelectorAll('.tab');
-    tabs.forEach(function (t) {
+    document.querySelectorAll('.tab').forEach(function (t) {
       const on = t.dataset.tab === name;
       t.classList.toggle('is-active', on);
       t.setAttribute('aria-selected', on ? 'true' : 'false');
@@ -452,17 +766,17 @@
     }
   }
 
-  /* ── 동기화 상태 표시 ─────────────────────── */
+  /* ── 동기화 상태 ─────────────────────────── */
   function setSync(kind, msg) {
     syncState = kind;
     const pill = $('#syncPill');
-    const txt = $('#syncPillText');
-    if (pill && txt) {
+    const pillText = $('#syncPillText');
+    if (pill && pillText) {
       pill.classList.remove('ok', 'err');
-      if (kind === 'ok') { pill.classList.add('ok'); txt.textContent = 'Firebase 연결됨 · 5초 동기화'; }
-      else if (kind === 'err') { pill.classList.add('err'); txt.textContent = 'Firebase 연결 오류 · 로컬 저장'; }
-      else if (kind === 'connecting') { txt.textContent = 'Firebase 연결 중…'; }
-      else { txt.textContent = '기기에 저장됨'; }
+      if (kind === 'ok') { pill.classList.add('ok'); pillText.textContent = 'Firebase 연결됨 · 5초 동기화'; }
+      else if (kind === 'err') { pill.classList.add('err'); pillText.textContent = '연결 오류 · 다시 시도 중'; }
+      else if (kind === 'connecting') { pillText.textContent = 'Firebase 연결 중…'; }
+      else { pillText.textContent = '기다리는 중'; }
     }
     updateConnStatusUI(msg);
   }
@@ -477,40 +791,24 @@
       if (msg.charAt(0) === '!') el.classList.add('err');
       return;
     }
-    if (remoteMode && dbUrl) {
-      if (syncState === 'ok') {
-        el.textContent = '✓ Firebase 연결됨 · ' + dbUrl;
-        el.classList.add('ok');
-      } else if (syncState === 'err') {
-        el.textContent = '! Firebase 연결 오류 — 주소와 규칙을 확인해 주세요 · ' + dbUrl;
-        el.classList.add('err');
-      } else {
-        el.textContent = 'Firebase 연결 중… ' + dbUrl;
-      }
-    } else {
-      el.textContent = '현재 모드: 기기에 저장 중 (localStorage)';
-    }
+    if (!endpoint) { el.textContent = '아직 잠금이 풀리지 않았습니다.'; return; }
+    if (syncState === 'ok') { el.textContent = '✓ Firebase 연결됨 · ' + endpoint; el.classList.add('ok'); }
+    else if (syncState === 'err') { el.textContent = '! Firebase 연결 오류 — 잠시 후 자동으로 다시 시도합니다.'; el.classList.add('err'); }
+    else { el.textContent = 'Firebase 연결 중… ' + endpoint; }
   }
 
   /* ── Firebase REST ───────────────────────── */
+  function studioUrl() { return endpoint + '/studio.json'; }
+
   async function fbGet() {
-    const res = await fetch(dbUrl + '/studio.json', { cache: 'no-store' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    return res.json();
-  }
-  async function fbPutAll(data) {
-    const res = await fetch(dbUrl + '/studio.json', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
+    const res = await fetch(studioUrl(), { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return res.json();
   }
 
   function startPolling() {
     stopPolling();
-    if (!remoteMode) return;
+    if (!online) return;
     pollTimer = window.setInterval(syncNow, POLL_MS);
   }
   function stopPolling() {
@@ -518,161 +816,96 @@
   }
 
   async function syncNow() {
-    if (!remoteMode || !dbUrl) return;
+    if (!online || !endpoint) return;
     try {
       const data = await fbGet();
+      setSync('ok');
       if (data === null) {
-        await fbPutAll(state);
+        lastRemoteRaw = 'null';
+        state = emptyState();
+        renderAll();
+        updateGuideText();
         return;
       }
       const raw = JSON.stringify(data);
       if (raw !== lastRemoteRaw) {
         lastRemoteRaw = raw;
         state = normalizeState(data);
-        saveLocal();
         renderAll();
+        updateGuideText();
       }
-      setSync('ok');
     } catch (err) {
       setSync('err');
     }
   }
 
-  async function connectRemote(rawUrl) {
-    const url = normalizeUrl(rawUrl);
-    if (!validDbUrl(url)) {
-      updateConnStatusUI('! 주소 형식이 맞지 않아요. https://...firebaseio.com 또는 https://...firebasedatabase.app 주소를 넣어 주세요.');
-      return false;
-    }
-    const prevUrl = dbUrl;
-    const prevRemote = remoteMode;
-    setSync('connecting', 'Firebase 연결 중… ' + url);
-
+  /* ── 쓰기 ───────────────────────────────── */
+  async function addMessage(author, body) {
+    const msg = { author: author, text: body, ts: Date.now() };
+    if (!online) { toast('Firebase에 연결되지 않아 저장하지 못했어요'); return; }
     try {
-      const res = await fetch(url + '/studio.json', { cache: 'no-store' });
+      const res = await fetch(endpoint + '/studio/messages.json', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(msg),
+      });
       if (!res.ok) throw new Error('HTTP ' + res.status);
-      const data = await res.json();
-
-      dbUrl = url;
-      remoteMode = true;
-      try { localStorage.setItem(DB_URL_KEY, url); } catch (e) { /* ignore */ }
-
-      if (data === null) {
-        await fbPutAll(state);
-        lastRemoteRaw = JSON.stringify(state);
-      } else {
-        lastRemoteRaw = JSON.stringify(data);
-        state = normalizeState(data);
-      }
-      saveLocal();
-      startPolling();
-      setSync('ok');
+      const out = await res.json();
+      const key = (out && out.name) ? out.name : ('local-' + msg.ts);
+      state.messages[key] = msg;
+      lastRemoteRaw = '';
       renderAll();
-      updateGuideText();
-      toast('Firebase에 연결했어요!');
-      return true;
+      toast('메모를 올렸어요');
     } catch (err) {
-      dbUrl = prevUrl;
-      remoteMode = prevRemote;
-      if (prevRemote) { startPolling(); setSync('ok'); }
-      else { setSync('local'); }
-      updateConnStatusUI('! 연결 실패 — 주소와 Firebase 규칙(읽기/쓰기 허용)을 확인해 주세요.');
-      return false;
+      setSync('err');
+      toast('저장 실패 — 잠시 뒤 다시 시도해 주세요');
     }
-  }
-
-  function disconnectRemote() {
-    stopPolling();
-    remoteMode = false;
-    dbUrl = '';
-    try { localStorage.setItem(DB_URL_KEY, ''); } catch (e) { /* ignore */ }
-    saveLocal();
-    setSync('local');
-    updateGuideText();
-    toast('AI 연동을 해제했어요 (이 기기에 저장)');
-  }
-
-  /* ── 메모 · 체크 저장 ─────────────────────── */
-  async function addMessage(author, text) {
-    const msg = { author: author, text: text, ts: Date.now() };
-    if (remoteMode && dbUrl) {
-      try {
-        const res = await fetch(dbUrl + '/studio/messages.json', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(msg),
-        });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const body = await res.json();
-        const key = (body && body.name) ? body.name : ('local-' + msg.ts);
-        state.messages[key] = msg;
-        lastRemoteRaw = '';
-        saveLocal();
-        renderAll();
-        toast('메모를 올렸어요');
-        return;
-      } catch (err) {
-        setSync('err');
-        state.messages['local-' + msg.ts] = msg;
-        saveLocal();
-        renderAll();
-        toast('Firebase 저장 실패 — 이 기기에만 저장했어요');
-        return;
-      }
-    }
-    state.messages['local-' + msg.ts] = msg;
-    saveLocal();
-    renderAll();
-    toast('메모를 올렸어요');
   }
 
   async function setCheck(id, checked) {
     state.checks[id] = !!checked;
-    saveLocal();
     renderCounts();
-    if (remoteMode && dbUrl) {
-      try {
-        const res = await fetch(dbUrl + '/studio/checks/' + encodeURIComponent(id) + '.json', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(!!checked),
-        });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        lastRemoteRaw = '';
-      } catch (err) {
-        setSync('err');
-        toast('체크 저장 실패 — Firebase 연결을 확인해 주세요');
-      }
+    renderFloor();
+    if (!online) return;
+    try {
+      const res = await fetch(endpoint + '/studio/checks/' + encodeURIComponent(id) + '.json', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(!!checked),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      lastRemoteRaw = '';
+    } catch (err) {
+      setSync('err');
+      toast('체크 저장 실패 — 연결을 확인해 주세요');
     }
   }
 
   /* ── 안내문 ─────────────────────────────── */
-  function dbOrPlaceholder() {
-    return dbUrl || 'https://YOUR-PROJECT-default-rtdb.firebaseio.com';
-  }
   function buildGuideText() {
-    const db = dbOrPlaceholder();
+    const db = endpoint || '';
     const ts = Date.now();
     return [
       '온바이브 스튜디오 · AI 연동 안내',
-      '사무실 주소: ' + APP_URL,
+      '사무실 화면: ' + APP_URL,
       '실시간 DB: ' + db,
       '',
-      '1) 사내 채팅방에 보고 남기기 (새 메모 추가)',
-      'POST ' + db + '/studio/messages.json',
-      '{"author":"ai1","text":"보고 내용","ts":' + ts + '}',
-      '· author: ai1 / ai2 / ai3 / me(대표) 등',
-      '· ts는 밀리초 타임스탬프 (없으면 지금 시간으로 저장돼요)',
+      '※ 이 주소는 비밀 경로를 포함합니다. 외부에 공유하지 마세요.',
       '',
-      '2) 내 상태 바꾸기 (AI 비서 상태 바)',
+      '1) 사내 채팅방에 보고 남기기',
+      'POST ' + db + '/studio/messages.json',
+      '{"author":"pickle","text":"보고 내용","ts":' + ts + '}',
+      '· author: pickle(도비드돌쇠) / yuju(유주) / claude(클로드) / me(대표)',
+      '',
+      '2) 내 상태 바꾸기',
       'PUT ' + db + '/studio/agents/{AI_ID}.json',
       '{"status":"working","statusLabel":"일하는 중","role":"담당 업무"}',
       '· status: working(일하는 중) / done(완료) / idle(대기 중)',
       '',
-      '3) 대표실 체크리스트 상태 바꾸기',
+      '3) 대표실 체크리스트 완료 표시',
       'PUT ' + db + '/studio/checks/{항목ID}.json',
       'true  (또는 false)',
-      '· 항목 ID는 DB의 studio/checks 키를 사용하세요.',
+      '· 항목 ID는 studio/checklist 아래 키를 씁니다.',
       '',
       '4) 전체 데이터 읽기',
       'GET ' + db + '/studio.json',
@@ -680,25 +913,27 @@
       '5) curl 예시',
       'curl -X POST "' + db + '/studio/messages.json" \\',
       '  -H "Content-Type: application/json" \\',
-      '  -d \'{"author":"ai2","text":"업무 보고 내용","ts":' + ts + '}\'',
+      '  -d \'{"author":"yuju","text":"업무 보고 내용","ts":' + ts + '}\'',
       '',
-      '※ Firebase 콘솔 → Realtime Database → 규칙(Rules)에서 읽기/쓰기를 허용해야 AI가 바로 쓸 수 있어요.',
-      '   { "rules": { "studio": { ".read": true, ".write": true } } }',
+      '· 화면은 5초마다 이 DB를 다시 읽어 자동으로 갱신됩니다.',
     ].join('\n');
   }
+
   function buildEndpointsText() {
-    const db = dbOrPlaceholder();
+    const db = endpoint || '';
     return [
       '[온바이브 스튜디오 · JSON 엔드포인트]',
       'DB: ' + db,
-      '· 새 메모(보고) 추가  POST ' + db + '/studio/messages.json',
-      '· 내 상태 변경        PUT  ' + db + '/studio/agents/{AI_ID}.json',
-      '· 체크리스트 변경     PUT  ' + db + '/studio/checks/{항목ID}.json',
-      '· 전체 읽기           GET  ' + db + '/studio.json',
+      '· 새 메모(보고) 추가   POST ' + db + '/studio/messages.json',
+      '· 내 상태 변경         PUT  ' + db + '/studio/agents/{AI_ID}.json',
+      '· 체크리스트 변경      PUT  ' + db + '/studio/checks/{항목ID}.json',
+      '· 오늘 맡긴 일 추가    POST ' + db + '/studio/tasks.json',
+      '· 전체 읽기            GET  ' + db + '/studio.json',
     ].join('\n');
   }
+
   function buildInviteText() {
-    const db = dbOrPlaceholder();
+    const db = endpoint || '';
     const ts = Date.now();
     return [
       '[온바이브 스튜디오 · 새 AI 초대]',
@@ -710,15 +945,17 @@
       '· 보고(메모) 올리기: POST ' + db + '/studio/messages.json',
       '  {"author":"새AI","text":"보고 내용","ts":' + ts + '}',
       '· 상태 바꾸기: PUT ' + db + '/studio/agents/새AI.json',
-      '  {"status":"working","statusLabel":"일하는 중","role":"담당 업무"}',
+      '  {"status":"working","statusLabel":"일하는 중","role":"담당 업무","room":"content"}',
       '· 전체 읽기: GET ' + db + '/studio.json',
       '',
       '작성한 보고는 ' + APP_URL + ' 사내 채팅방에 바로 나타나.',
     ].join('\n');
   }
+
   function updateGuideText() {
     const g = $('#guidePreview'); if (g) g.textContent = buildGuideText();
     const i = $('#invitePreview'); if (i) i.textContent = buildInviteText();
+    const cur = $('#currentEndpoint'); if (cur) cur.textContent = endpoint || '';
   }
 
   /* ── 토스트 · 복사 ───────────────────────── */
@@ -732,16 +969,17 @@
     toastTimer = window.setTimeout(function () { el.classList.remove('show'); }, 2200);
   }
 
-  async function copyText(text, okMsg) {
+  async function copyText(value, okMsg) {
+    if (!value) { toast('복사할 내용이 없어요'); return; }
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(value);
       } else {
         throw new Error('clipboard unavailable');
       }
     } catch (e) {
       const ta = document.createElement('textarea');
-      ta.value = text;
+      ta.value = value;
       ta.setAttribute('readonly', '');
       ta.style.position = 'fixed';
       ta.style.top = '-1000px';
@@ -766,17 +1004,6 @@
     if (!modal) return;
     modal.hidden = true;
     document.body.style.overflow = '';
-  }
-  function openConnectModal() {
-    const input = $('#dbUrlInput');
-    if (input) input.value = dbUrl || '';
-    updateConnStatusUI();
-    updateGuideText();
-    openModal('modalConnect');
-  }
-  function openInviteModal() {
-    updateGuideText();
-    openModal('modalInvite');
   }
 
   /* ── 이벤트 ─────────────────────────────── */
@@ -804,16 +1031,13 @@
       });
     }
 
-    const quickRow = document.querySelector('.chips-quick');
+    const quickRow = $('.chips-quick');
     if (quickRow) {
       quickRow.addEventListener('click', function (e) {
         const chip = e.target.closest ? e.target.closest('[data-quick]') : null;
         if (!chip) return;
         const input = $('#memoInput');
-        if (input) {
-          input.value = chip.dataset.quick;
-          input.focus();
-        }
+        if (input) { input.value = chip.dataset.quick; input.focus(); }
       });
     }
 
@@ -822,13 +1046,13 @@
       composer.addEventListener('submit', function (e) {
         e.preventDefault();
         const input = $('#memoInput');
-        const text = input ? input.value.trim() : '';
-        if (!text) {
+        const body = input ? input.value.trim() : '';
+        if (!body) {
           toast('메모를 입력해 주세요');
           if (input) input.focus();
           return;
         }
-        addMessage(selectedAuthor, text);
+        addMessage(selectedAuthor, body);
         if (input) { input.value = ''; input.focus(); }
       });
     }
@@ -837,16 +1061,21 @@
     if (checklist) {
       checklist.addEventListener('change', function (e) {
         const t = e.target;
-        if (t && t.matches && t.matches('input[data-check]')) {
-          setCheck(t.dataset.check, t.checked);
-        }
+        if (t && t.matches && t.matches('input[data-check]')) setCheck(t.dataset.check, t.checked);
       });
     }
 
     const openConnect = $('#openConnect');
-    if (openConnect) openConnect.addEventListener('click', openConnectModal);
+    if (openConnect) openConnect.addEventListener('click', function () {
+      updateConnStatusUI();
+      updateGuideText();
+      openModal('modalConnect');
+    });
     const openInvite = $('#openInvite');
-    if (openInvite) openInvite.addEventListener('click', openInviteModal);
+    if (openInvite) openInvite.addEventListener('click', function () {
+      updateGuideText();
+      openModal('modalInvite');
+    });
 
     document.querySelectorAll('[data-close]').forEach(function (b) {
       b.addEventListener('click', function () { closeModal(b.dataset.close); });
@@ -860,64 +1089,45 @@
       }
     });
 
-    const saveBtn = $('#btnConnectSave');
-    if (saveBtn) {
-      saveBtn.addEventListener('click', async function () {
-        const input = $('#dbUrlInput');
-        const url = input ? input.value.trim() : '';
-        if (!url) {
-          updateConnStatusUI('! Firebase Realtime Database 주소를 입력해 주세요.');
-          return;
-        }
-        await connectRemote(url);
-      });
-    }
-    const discBtn = $('#btnDisconnect');
-    if (discBtn) discBtn.addEventListener('click', disconnectRemote);
-
     const copyGuide = $('#btnCopyGuide');
     if (copyGuide) copyGuide.addEventListener('click', function () { copyText(buildGuideText(), 'AI 연동 안내를 복사했어요!'); });
     const copyEndpoints = $('#btnCopyEndpoints');
     if (copyEndpoints) copyEndpoints.addEventListener('click', function () { copyText(buildEndpointsText(), 'JSON 엔드포인트를 복사했어요!'); });
     const copyInvite = $('#btnCopyInvite');
     if (copyInvite) copyInvite.addEventListener('click', function () { copyText(buildInviteText(), '초대 안내문을 복사했어요!'); });
-
-    const dbInput = $('#dbUrlInput');
-    if (dbInput) {
-      dbInput.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') { e.preventDefault(); if (saveBtn) saveBtn.click(); }
-      });
-    }
   }
 
   /* ── 시작 ───────────────────────────────── */
-  function startOffice() {
-    if (officeStarted) return;
+  async function startOffice(initialEndpoint) {
+    endpoint = initialEndpoint || endpoint;
+    if (officeStarted) { syncNow(); return; }
     officeStarted = true;
 
-    state = loadLocalState();
-    dbUrl = resolveInitialDbUrl();
-    remoteMode = !!dbUrl;
-
-    renderAll();
     bindOfficeEvents();
+    renderAll();
     updateGuideText();
-    if (remoteMode && dbUrl) {
-      setSync('connecting');
-      connectRemote(dbUrl);
-    } else {
-      setSync('local');
+
+    online = !!endpoint;
+    if (!online) { setSync('local'); return; }
+
+    setSync('connecting');
+    await syncNow();
+    if (syncState !== 'ok') {
+      // 한 번 더 시도
+      await syncNow();
     }
+    startPolling();
   }
 
   function initLock() {
-    clearLegacyStorage();
     const form = $('#lockForm');
     if (form) form.addEventListener('submit', handleUnlockSubmit);
 
     if (isUnlocked()) {
+      let stored = '';
+      try { stored = sessionStorage.getItem(DB_SESSION_KEY) || ''; } catch (e) { stored = ''; }
       showApp();
-      startOffice();
+      startOffice(stored);
     } else {
       showLockScreen();
     }
