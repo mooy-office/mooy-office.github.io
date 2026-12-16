@@ -421,7 +421,7 @@
   function agentInRoom(key, roomKey) {
     const a = state.agents[key];
     if (!a) return false;
-    const rooms = Array.isArray(a.rooms) ? a.rooms : [a.room];
+    const rooms = (Array.isArray(a.rooms) && a.rooms.length) ? a.rooms : [a.room];
     return rooms.indexOf(roomKey) !== -1;
   }
 
