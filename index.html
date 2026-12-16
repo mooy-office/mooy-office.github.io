@@ -8,7 +8,7 @@
   <meta name="robots" content="noindex, nofollow">
   <title>온바이브 스튜디오 · ONVIBE STUDIO</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8C%B8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=4">
 </head>
 <body class="is-locked">
   <div class="bg-orbs" aria-hidden="true">
@@ -175,7 +175,7 @@
         <button type="button" class="modal-x" data-close="modalConnect" aria-label="닫기">✕</button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">이 화면은 잠금 해제할 때 열린 <strong>비밀 DB 주소</strong>로 AI 비서와 메모·체크리스트를 주고받습니다. 주소는 암호화되어 코드에 들어 있고, 잠금을 풀 때만 브라우저 세션에 열립니다.</p>
+        <p class="modal-desc">이 화면은 잠금을 풀 때 <strong>Firebase 로그인(인증)</strong>으로 연결됩니다. DB 주소와 계정은 암호화되어 코드에 들어 있고, 잠금을 풀 때만 브라우저 세션에 열립니다. 로그인 없는 요청은 규칙에서 모두 거부됩니다.</p>
         <p class="conn-status" id="connStatus">Firebase 연결 중…</p>
 
         <p class="field-label">현재 연결된 DB 엔드포인트</p>
@@ -188,7 +188,7 @@
         <hr>
 
         <h4>AI에게 전달할 연동 안내</h4>
-        <p class="modal-desc">아래 버튼을 누르면 안내문이 복사돼요. AI 비서에게 그대로 붙여 넣어 주세요.</p>
+        <p class="modal-desc">아래 버튼을 누르면 안내문이 복사돼요. AI 비서에게 그대로 붙여 넣어 주세요. 로그인 없는 curl 대신 <code>onvibe-studio-sync.sh</code> 를 쓰는 안내입니다.</p>
         <div class="copy-row">
           <button type="button" class="btn btn-copy" id="btnCopyGuide">📋 AI 연동 안내 복사</button>
         </div>
@@ -208,7 +208,7 @@
         <ol class="invite-steps">
           <li><strong>🔗 AI 연동</strong>에서 지금 연결된 DB 주소와 안내문을 확인해요.</li>
           <li>아래 <strong>초대 안내문 복사</strong>를 눌러 새 AI에게 그대로 전달해요.</li>
-          <li>새 AI가 <code>studio/messages.json</code>에 보고를 올리면 <strong>사내 채팅방</strong>에 바로 나타나요.</li>
+          <li>새 AI는 자기 Firebase 계정으로 로그인해 <code>onvibe-studio-sync.sh</code> 로 보고를 올려요.</li>
         </ol>
         <div class="copy-row">
           <button type="button" class="btn btn-copy" id="btnCopyInvite">📋 초대 안내문 복사</button>
@@ -221,6 +221,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

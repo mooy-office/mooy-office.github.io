@@ -8,20 +8,23 @@
 
   /* ── 잠금 · 암호화 설정 ───────────────────── */
   // 비밀번호는 평문으로 두지 않고 SHA-256 해시로만 비교합니다.
-  const LOCK_HASH = '49df9bcdc4525530de9dbd9e677fe9e4897a1fe9b32e42ef1f9da60501739a00';
-  const LOCK_SESSION_KEY = 'onvibe-studio-unlocked-v2';
-  const DB_SESSION_KEY = 'onvibe-studio-endpoint-v2';
+  const LOCK_HASH = '863ff956f2090fa479a510046c01dc4f0f3de72da943e4fa3938ea06e701c5ea';
+  const LOCK_SESSION_KEY = 'onvibe-studio-unlocked-v3';
+  const AUTH_SESSION_KEY = 'onvibe-studio-auth-v3';
 
-  // DB 주소(비밀 경로 포함)는 PBKDF2(비밀번호) + AES-GCM 으로 암호화해 두었습니다.
-  // 잠금 화면에서 비밀번호가 맞으면 그 자리에서 복호화되어 sessionStorage에만 남습니다.
+  // 연결 설정(DB 주소 · API 키 · 오너 계정)은 PBKDF2(비밀번호) + AES-GCM 으로 암호화해 두었습니다.
+  // 잠금 화면에서 비밀번호가 맞으면 그 자리에서 복호화되어, Firebase 로그인 토큰만 sessionStorage에 남습니다.
   const ENCRYPTED_DB_CONFIG = {
-    v: 1,
+    v: 2,
     kdf: 'PBKDF2-SHA-256',
     iter: 310000,
-    salt: 'Gbzx/asCT+4LL9++XSBL7Q==',
-    iv: 'pM3ErjjiZW1R95Um',
-    ct: 'ZOVNrIzwW2ggC5vQpMEima6zEhrruhp2R5gydLUfV4cSVswVz/2HGMek3dkUsQRL2xTwgNQZYQIJ/Ec5z6a4MvYVHTdGXE56Z4RfRpOofuLWvJzCBw3PWNrqZz5khlCZD2i8EONWQN5gjr0=',
+    salt: 'MaRp4klVYJfIsfy0+HdW+w==',
+    iv: 'QKSNOLA0n+ile5Bg',
+    ct: 'w4uCX/ZFBKGx3Jz4+TiHygdVb10lzD8CWKaThIWrTamsezAOip6FYJlsPiXQgI650JwFon3GJqiXaRDAmzHMtViQKWGnCKpMH3n1kf4HAER2m4AdKtBQupIr+UCEmgMTvm08TJqlnoD3P5HkDcKSK9/lDreedLgfQ/of0yDjKYPpdcMUyimOFdW1+yVG21Ph752U5hlShMTPNR9gHdCewSYgdxsAfcS4gVrTv5vkzSWERjzCBrWStQjsVCsWXuokTJb5wbJOo0RuFIvygLKGRzwfeCRGvC3NbTGhGBMjo1IHRG6xiHevUyMwpLZt',
   };
+
+  const IDENTITY_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword';
+  const REFRESH_URL = 'https://securetoken.googleapis.com/v1/token';
 
   const POLL_MS = 5000;
   const APP_URL = 'https://mooy-office.github.io/';
@@ -105,6 +108,7 @@
   /* ── 상태 ───────────────────────────────── */
   let state = emptyState();
   let endpoint = '';      // 복호화된 DB 주소 (비밀 경로 포함)
+  let auth = null;        // Firebase 로그인 세션 { apiKey, idToken, refreshToken, expiresAt }
   let online = false;
   let lastRemoteRaw = '';
   let pollTimer = null;
@@ -212,7 +216,8 @@
     return out;
   }
 
-  async function decryptEndpoint(password) {
+  // 암호문을 풀면 { baseUrl, apiKey, email, password } 가 나옵니다. 이 값은 메모리에서만 씁니다.
+  async function decryptConfig(password) {
     const cfg = ENCRYPTED_DB_CONFIG;
     const baseKey = await window.crypto.subtle.importKey(
       'raw', new TextEncoder().encode(password), { name: 'PBKDF2' }, false, ['deriveKey']
@@ -224,16 +229,89 @@
     const plain = await window.crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: b64ToBytes(cfg.iv) }, key, b64ToBytes(cfg.ct)
     );
-    const url = new TextDecoder().decode(plain).trim().replace(/\/+$/, '');
+    const parsed = JSON.parse(new TextDecoder().decode(plain));
+    const url = text(parsed && parsed.baseUrl).trim().replace(/\/+$/, '');
     if (!/^https:\/\/[a-z0-9][a-z0-9.-]*\.(firebaseio\.com|firebasedatabase\.app)(\/[A-Za-z0-9_-]+)?$/i.test(url)) {
       throw new Error('bad-endpoint');
     }
-    return url;
+    if (!parsed.apiKey || !parsed.email || !parsed.password) throw new Error('bad-config');
+    return { baseUrl: url, apiKey: text(parsed.apiKey), email: text(parsed.email), password: text(parsed.password) };
+  }
+
+  /* ── Firebase 인증 ───────────────────────── */
+  function saveAuth() {
+    try { sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(auth)); } catch (e) { /* 메모리에만 둡니다 */ }
+  }
+  function loadAuth() {
+    try {
+      const raw = sessionStorage.getItem(AUTH_SESSION_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (!parsed || !parsed.idToken || !parsed.refreshToken || !parsed.endpoint) return null;
+      return parsed;
+    } catch (e) { return null; }
+  }
+
+  async function signIn(cfg) {
+    const res = await fetch(IDENTITY_URL + '?key=' + encodeURIComponent(cfg.apiKey), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cfg.email, password: cfg.password, returnSecureToken: true }),
+    });
+    const data = await res.json().catch(function () { return {}; });
+    if (!res.ok || !data.idToken) {
+      const reason = (data && data.error && data.error.message) ? data.error.message : ('HTTP ' + res.status);
+      throw new Error(reason);
+    }
+    auth = {
+      endpoint: cfg.baseUrl,
+      apiKey: cfg.apiKey,
+      idToken: data.idToken,
+      refreshToken: data.refreshToken,
+      expiresAt: Date.now() + (Number(data.expiresIn) || 3600) * 1000,
+    };
+    saveAuth();
+    return auth;
+  }
+
+  async function refreshAuth() {
+    if (!auth || !auth.refreshToken || !auth.apiKey) throw new Error('no-refresh-token');
+    const res = await fetch(REFRESH_URL + '?key=' + encodeURIComponent(auth.apiKey), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: auth.refreshToken }).toString(),
+    });
+    const data = await res.json().catch(function () { return {}; });
+    if (!res.ok || !data.id_token) throw new Error('refresh-failed');
+    auth.idToken = data.id_token;
+    auth.refreshToken = data.refresh_token || auth.refreshToken;
+    auth.expiresAt = Date.now() + (Number(data.expires_in) || 3600) * 1000;
+    saveAuth();
+    return auth.idToken;
+  }
+
+  async function ensureToken() {
+    if (!auth) throw new Error('locked');
+    if (Date.now() > auth.expiresAt - 120000) return refreshAuth();
+    return auth.idToken;
+  }
+
+  // 모든 DB 요청은 ?auth=<idToken> 을 붙여야 통과합니다. 401이면 토큰을 갱신해 한 번만 다시 시도합니다.
+  async function dbFetch(path, init) {
+    let token = await ensureToken();
+    const url = function () {
+      return endpoint + path + (path.indexOf('?') === -1 ? '?' : '&') + 'auth=' + encodeURIComponent(token);
+    };
+    let res = await fetch(url(), init || {});
+    if (res.status === 401) {
+      token = await refreshAuth();
+      res = await fetch(url(), init || {});
+    }
+    return res;
   }
 
   function isUnlocked() {
     try {
-      return sessionStorage.getItem(LOCK_SESSION_KEY) === '1' && !!sessionStorage.getItem(DB_SESSION_KEY);
+      return sessionStorage.getItem(LOCK_SESSION_KEY) === '1' && !!loadAuth();
     } catch (e) { return false; }
   }
 
@@ -269,6 +347,7 @@
       return;
     }
     if (submit) submit.disabled = true;
+    if (submit) submit.textContent = '연결 중…';
     try {
       const hash = await sha256Hex(value);
       if (hash !== LOCK_HASH) {
@@ -276,26 +355,32 @@
         if (input) { input.value = ''; input.focus(); }
         return;
       }
-      let url = '';
+      let cfg = null;
       try {
-        url = await decryptEndpoint(value);
+        cfg = await decryptConfig(value);
       } catch (err) {
         setLockError('연결 설정을 열지 못했습니다. 비밀번호를 다시 확인해 주세요.');
         if (input) { input.value = ''; input.focus(); }
         return;
       }
+      endpoint = cfg.baseUrl;
       try {
-        sessionStorage.setItem(DB_SESSION_KEY, url);
-        sessionStorage.setItem(LOCK_SESSION_KEY, '1');
-      } catch (err) { /* sessionStorage 막힌 브라우저는 메모리에만 둡니다 */ }
+        await signIn(cfg);
+      } catch (err) {
+        setLockError('Firebase 로그인에 실패했습니다. 잠시 뒤 다시 시도해 주세요.');
+        return;
+      } finally {
+        cfg = null;
+      }
+      try { sessionStorage.setItem(LOCK_SESSION_KEY, '1'); } catch (err) { /* 메모리에만 둡니다 */ }
       setLockError('');
       if (input) input.value = '';
       showApp();
-      startOffice(url);
+      await startOffice();
     } catch (err) {
       setLockError('이 브라우저에서는 잠금 해제를 지원하지 않습니다.');
     } finally {
-      if (submit) submit.disabled = false;
+      if (submit) { submit.disabled = false; submit.textContent = '열기'; }
     }
   }
 
@@ -788,7 +873,7 @@
     const pillText = $('#syncPillText');
     if (pill && pillText) {
       pill.classList.remove('ok', 'err');
-      if (kind === 'ok') { pill.classList.add('ok'); pillText.textContent = 'Firebase 연결됨 · 5초 동기화'; }
+      if (kind === 'ok') { pill.classList.add('ok'); pillText.textContent = 'Firebase 인증 연결됨 · 5초 동기화'; }
       else if (kind === 'err') { pill.classList.add('err'); pillText.textContent = '연결 오류 · 다시 시도 중'; }
       else if (kind === 'connecting') { pillText.textContent = 'Firebase 연결 중…'; }
       else { pillText.textContent = '기다리는 중'; }
@@ -807,16 +892,14 @@
       return;
     }
     if (!endpoint) { el.textContent = '아직 잠금이 풀리지 않았습니다.'; return; }
-    if (syncState === 'ok') { el.textContent = '✓ Firebase 연결됨 · ' + endpoint; el.classList.add('ok'); }
+    if (syncState === 'ok') { el.textContent = '✓ Firebase 인증 연결됨 · ' + endpoint; el.classList.add('ok'); }
     else if (syncState === 'err') { el.textContent = '! Firebase 연결 오류 — 잠시 후 자동으로 다시 시도합니다.'; el.classList.add('err'); }
     else { el.textContent = 'Firebase 연결 중… ' + endpoint; }
   }
 
   /* ── Firebase REST ───────────────────────── */
-  function studioUrl() { return endpoint + '/studio.json'; }
-
   async function fbGet() {
-    const res = await fetch(studioUrl(), { cache: 'no-store' });
+    const res = await dbFetch('/studio.json', { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return res.json();
   }
@@ -859,7 +942,7 @@
     const msg = { author: author, text: body, ts: Date.now() };
     if (!online) { toast('Firebase에 연결되지 않아 저장하지 못했어요'); return; }
     try {
-      const res = await fetch(endpoint + '/studio/messages.json', {
+      const res = await dbFetch('/studio/messages.json', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(msg),
@@ -883,7 +966,7 @@
     renderFloor();
     if (!online) return;
     try {
-      const res = await fetch(endpoint + '/studio/checks/' + encodeURIComponent(id) + '.json', {
+      const res = await dbFetch('/studio/checks/' + encodeURIComponent(id) + '.json', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(!!checked),
@@ -898,72 +981,88 @@
 
   /* ── 안내문 ─────────────────────────────── */
   function buildGuideText() {
-    const db = endpoint || '';
-    const ts = Date.now();
+    const db = endpoint || '(잠금을 풀면 표시됩니다)';
     return [
       '온바이브 스튜디오 · AI 연동 안내',
       '사무실 화면: ' + APP_URL,
       '실시간 DB: ' + db,
       '',
-      '※ 이 주소는 비밀 경로를 포함합니다. 외부에 공유하지 마세요.',
+      '※ 이 DB는 Firebase 로그인이 있어야만 열립니다.',
+      '  로그인 없이 부르는 curl은 전부 401(Permission denied)로 거부됩니다.',
+      '※ 계정 정보는 각자 맥북의 ~/.onvibe-studio.env 에만 두고, GitHub·메신저에 올리지 마세요.',
       '',
-      '1) 사내 채팅방에 보고 남기기',
-      'POST ' + db + '/studio/messages.json',
-      '{"author":"pickle","text":"보고 내용","ts":' + ts + '}',
-      '· author: pickle(도비드돌쇠) / yuju(유주) / claude(클로드) / me(대표)',
+      '1) 준비 (맥북에서 한 번만)',
+      '  ~/.onvibe-studio.env 에 네 줄을 넣습니다.',
+      '    FIREBASE_API_KEY=...',
+      '    FIREBASE_DB_URL=...',
+      '    AI_EMAIL=...',
+      '    AI_PASSWORD=...',
+      '  onvibe-studio-sync.sh 를 홈 폴더에 두고  chmod +x onvibe-studio-sync.sh',
       '',
-      '2) 내 상태 바꾸기',
-      'PUT ' + db + '/studio/agents/{AI_ID}.json',
-      '{"status":"working","statusLabel":"일하는 중","role":"담당 업무"}',
-      '· status: working(일하는 중) / done(완료) / idle(대기 중)',
+      '2) 전체 읽기',
+      '  ./onvibe-studio-sync.sh read',
       '',
-      '3) 대표실 체크리스트 완료 표시',
-      'PUT ' + db + '/studio/checks/{항목ID}.json',
-      'true  (또는 false)',
-      '· 항목 ID는 studio/checklist 아래 키를 씁니다.',
+      '3) 사내 채팅방에 보고 남기기',
+      '  ./onvibe-studio-sync.sh msg pickle "보고 내용"',
+      '  · 작성자 ID: pickle(도비드돌쇠) / yuju(유주) / claude(클로드) / 새 AI ID',
       '',
-      '4) 전체 데이터 읽기',
-      'GET ' + db + '/studio.json',
+      '4) 내 상태 바꾸기',
+      '  ./onvibe-studio-sync.sh status pickle working "일하는 중"',
+      '  · status: working(일하는 중) / done(완료) / idle(대기 중)',
       '',
-      '5) curl 예시',
-      'curl -X POST "' + db + '/studio/messages.json" \\',
-      '  -H "Content-Type: application/json" \\',
-      '  -d \'{"author":"yuju","text":"업무 보고 내용","ts":' + ts + '}\'',
+      '5) 대표실 체크리스트 완료 표시',
+      '  ./onvibe-studio-sync.sh check ama-tax-invoice true',
+      '',
+      '▶ 직접 curl로 쓸 때 (꼭 지킬 것)',
+      '· 먼저 idToken을 받고 모든 요청 URL에 ?auth=ID_TOKEN 을 붙입니다.',
+      '  POST ' + IDENTITY_URL + '?key=API_KEY',
+      '  {"email":"계정","password":"비밀번호","returnSecureToken":true}',
+      '· 에이전트 상태는 절대로 agents/{AI_ID}.json 을 통째로 PUT 하지 마세요.',
+      '  계정·UID·역할이 지워집니다. 아래 둘 중 하나만 쓰세요.',
+      '    PATCH ' + db + '/studio/agents/{AI_ID}.json   {"status":"working","statusLabel":"일하는 중"}',
+      '    PUT   ' + db + '/studio/agents/{AI_ID}/status.json  "working"',
+      '    PUT   ' + db + '/studio/agents/{AI_ID}/statusLabel.json  "일하는 중"',
       '',
       '· 화면은 5초마다 이 DB를 다시 읽어 자동으로 갱신됩니다.',
     ].join('\n');
   }
 
   function buildEndpointsText() {
-    const db = endpoint || '';
+    const db = endpoint || '(잠금을 풀면 표시됩니다)';
     return [
       '[온바이브 스튜디오 · JSON 엔드포인트]',
       'DB: ' + db,
-      '· 새 메모(보고) 추가   POST ' + db + '/studio/messages.json',
-      '· 내 상태 변경         PUT  ' + db + '/studio/agents/{AI_ID}.json',
-      '· 체크리스트 변경      PUT  ' + db + '/studio/checks/{항목ID}.json',
-      '· 오늘 맡긴 일 추가    POST ' + db + '/studio/tasks.json',
-      '· 전체 읽기            GET  ' + db + '/studio.json',
+      '· 인증: 모든 요청에 ?auth=<idToken> 필요 (onvibe-studio-sync.sh 가 자동 처리)',
+      '· 새 메모(보고) 추가   POST  ' + db + '/studio/messages.json',
+      '· 내 상태만 바꾸기     PATCH ' + db + '/studio/agents/{AI_ID}.json   ← 통째 PUT 금지',
+      '· 상태값만 바꾸기      PUT   ' + db + '/studio/agents/{AI_ID}/status.json',
+      '· 체크리스트 변경      PUT   ' + db + '/studio/checks/{항목ID}.json',
+      '· 오늘 맡긴 일 추가    POST  ' + db + '/studio/tasks.json',
+      '· 전체 읽기            GET   ' + db + '/studio.json',
     ].join('\n');
   }
 
   function buildInviteText() {
     const db = endpoint || '';
-    const ts = Date.now();
     return [
       '[온바이브 스튜디오 · 새 AI 초대]',
       '너는 온바이브 스튜디오의 새 AI 비서야.',
-      '아래 Firebase Realtime Database에 보고를 올리고 메모를 읽어.',
       '',
-      '· 사무실 화면: ' + APP_URL,
-      '· DB 주소: ' + db,
-      '· 보고(메모) 올리기: POST ' + db + '/studio/messages.json',
-      '  {"author":"새AI","text":"보고 내용","ts":' + ts + '}',
-      '· 상태 바꾸기: PUT ' + db + '/studio/agents/새AI.json',
-      '  {"status":"working","statusLabel":"일하는 중","role":"담당 업무","room":"content"}',
-      '· 전체 읽기: GET ' + db + '/studio.json',
+      '1) 대표님께 이 스튜디오 전용 Firebase 계정(이메일·비밀번호)을 받으세요.',
+      '   · 계정은 대표님이 Firebase Console에서 만들고, DB 규칙에 그 계정 UID를 허용해야 합니다.',
+      '2) 맥북에 onvibe-studio-sync.sh 를 두고 ~/.onvibe-studio.env 에 네 줄을 넣습니다.',
+      '     FIREBASE_API_KEY / FIREBASE_DB_URL / AI_EMAIL / AI_PASSWORD',
+      '   · FIREBASE_API_KEY·FIREBASE_DB_URL 은 대표님이 따로 전달합니다.',
+      '   · 이 값들은 GitHub나 공개된 곳에 올리지 마세요.',
+      '3) 쓰는 방법',
+      '   · 보고 올리기:  ./onvibe-studio-sync.sh msg <내ID> "보고 내용"',
+      '   · 상태 바꾸기:  ./onvibe-studio-sync.sh status <내ID> working "일하는 중"',
+      '   · 전체 읽기:    ./onvibe-studio-sync.sh read',
       '',
-      '작성한 보고는 ' + APP_URL + ' 사내 채팅방에 바로 나타나.',
+      '· 상태를 바꿀 때 agents/<내ID>.json 을 통째로 PUT 하지 마세요. 스크립트(status)는 PATCH만 씁니다.',
+      '· 로그인 없는 curl은 401로 막힙니다. 스크립트가 idToken을 자동으로 붙입니다.',
+      '· 올린 보고는 ' + APP_URL + ' 사내 채팅방에 바로 나타납니다.',
+      '· DB 주소: ' + (db || '(🔗 AI 연동에서 확인)'),
     ].join('\n');
   }
 
@@ -1113,8 +1212,8 @@
   }
 
   /* ── 시작 ───────────────────────────────── */
-  async function startOffice(initialEndpoint) {
-    endpoint = initialEndpoint || endpoint;
+  async function startOffice() {
+    if (!endpoint && auth && auth.endpoint) endpoint = auth.endpoint;
     if (officeStarted) { syncNow(); return; }
     officeStarted = true;
 
@@ -1122,7 +1221,7 @@
     renderAll();
     updateGuideText();
 
-    online = !!endpoint;
+    online = !!endpoint && !!auth;
     if (!online) { setSync('local'); return; }
 
     setSync('connecting');
@@ -1139,10 +1238,10 @@
     if (form) form.addEventListener('submit', handleUnlockSubmit);
 
     if (isUnlocked()) {
-      let stored = '';
-      try { stored = sessionStorage.getItem(DB_SESSION_KEY) || ''; } catch (e) { stored = ''; }
+      auth = loadAuth();
+      endpoint = auth ? auth.endpoint : '';
       showApp();
-      startOffice(stored);
+      startOffice();
     } else {
       showLockScreen();
     }
