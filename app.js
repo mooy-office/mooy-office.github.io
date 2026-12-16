@@ -141,6 +141,8 @@
         status: status,
         statusLabel: text(v.statusLabel) || statusText(status),
         room: text(v.room) || 'office',
+        rooms: Array.isArray(v.rooms) ? v.rooms.map(text).filter(Boolean)
+          : (v.rooms && typeof v.rooms === 'object' ? Object.keys(v.rooms).map(function (k) { return text(v.rooms[k]); }).filter(Boolean) : []),
         short: text(v.short),
         order: Number(v.order) || 0,
       };
@@ -410,10 +412,23 @@
     });
   }
 
+  function agentKeysByOrder() {
+    return Object.keys(state.agents).sort(function (a, b) {
+      return (state.agents[a].order || 0) - (state.agents[b].order || 0);
+    });
+  }
+
+  function agentInRoom(key, roomKey) {
+    const a = state.agents[key];
+    if (!a) return false;
+    const rooms = Array.isArray(a.rooms) ? a.rooms : [a.room];
+    return rooms.indexOf(roomKey) !== -1;
+  }
+
   function renderChips() {
     const box = $('#authorChips');
     if (!box) return;
-    const keys = ['me'].concat(Object.keys(state.agents));
+    const keys = ['me'].concat(agentKeysByOrder());
     const signature = keys.map(function (k) { return k + ':' + personOf(k).name; }).join('|');
     if (signature === chipsSignature) return;
     chipsSignature = signature;
@@ -676,8 +691,8 @@
       if (room.key === 'office') {
         people.appendChild(personPill('me', '대표'));
       }
-      Object.keys(state.agents).forEach(function (key) {
-        if (state.agents[key].room === room.key) people.appendChild(personPill(key, ''));
+      agentKeysByOrder().forEach(function (key) {
+        if (agentInRoom(key, room.key)) people.appendChild(personPill(key, ''));
       });
       if (!people.childNodes.length) {
         const none = document.createElement('span');
