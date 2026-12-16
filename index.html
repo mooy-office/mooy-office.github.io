@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#efe9ff">
+  <meta name="description" content="온바이브 스튜디오 — AI 비서와 함께하는 업무 대시보드">
+  <meta name="robots" content="noindex, nofollow">
+  <title>온바이브 스튜디오 · ONVIBE STUDIO</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8C%B8%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css?v=2">
+</head>
+<body class="is-locked">
+  <div class="bg-orbs" aria-hidden="true">
+    <span class="orb orb-1"></span>
+    <span class="orb orb-2"></span>
+    <span class="orb orb-3"></span>
+  </div>
+
+  <!-- ── 잠금 화면 ───────────────────────────── -->
+  <section class="lock-screen" id="lockScreen" aria-labelledby="lockTitle">
+    <div class="lock-card">
+      <span class="brand-mark lock-mark" aria-hidden="true">✿</span>
+      <p class="eyebrow">ONVIBE STUDIO</p>
+      <h1 id="lockTitle">온바이브 스튜디오</h1>
+      <p class="lock-desc">업무 대시보드를 열려면 비밀번호를 입력해 주세요.</p>
+      <form class="lock-form" id="lockForm" autocomplete="off">
+        <label class="sr-only" for="lockPassword">비밀번호</label>
+        <input id="lockPassword" class="text-input lock-input" type="password" name="password" autocomplete="current-password" placeholder="비밀번호" maxlength="128" required>
+        <button type="submit" class="btn-primary lock-submit" id="lockSubmit">열기</button>
+      </form>
+      <p class="lock-error" id="lockError" role="alert" aria-live="assertive"></p>
+    </div>
+  </section>
+
+  <main class="app" id="appRoot" hidden>
+    <!-- ── 헤더 ───────────────────────────── -->
+    <header class="card hero">
+      <div class="hero-top">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">✿</span>
+          <div class="brand-text">
+            <p class="eyebrow">ONVIBE STUDIO</p>
+            <h1>온바이브 스튜디오</h1>
+          </div>
+        </div>
+      </div>
+      <p class="hero-sub">AI 비서 연결 후 데이터가 표시됩니다.</p>
+      <div class="hero-meta">
+        <span class="live-badge"><i class="dot" aria-hidden="true"></i><span id="liveLabel">AI 비서 연동 대기</span></span>
+        <span class="sync-pill" id="syncPill"><i class="sdot" aria-hidden="true"></i><span id="syncPillText">기기에 저장됨</span></span>
+      </div>
+    </header>
+
+    <!-- ── AI 비서 현황 ─────────────────────── -->
+    <section class="card office" aria-label="AI 비서 현황">
+      <div class="office-head">
+        <h2>AI 비서 현황</h2>
+        <div class="office-actions">
+          <button type="button" class="btn btn-ai" id="openConnect">🔗 AI 연동</button>
+          <button type="button" class="btn btn-invite" id="openInvite">+ 새 AI 초대</button>
+        </div>
+      </div>
+
+      <div class="counters" role="list">
+        <div class="counter" role="listitem"><b id="cntWorking">0/0</b><span>일하는 중</span></div>
+        <div class="counter" role="listitem"><b id="cntToday">0</b><span>오늘 맡긴 일</span></div>
+        <div class="counter" role="listitem"><b id="cntMine">0</b><span>내 차례</span></div>
+        <div class="counter" role="listitem"><b id="cntMemo">0</b><span>협업 메모</span></div>
+      </div>
+
+      <div class="agent-strip" id="agentStrip" aria-live="polite"></div>
+    </section>
+
+    <!-- ── 탭 ─────────────────────────────── -->
+    <nav class="tabs" role="tablist" aria-label="스튜디오 구역">
+      <button type="button" class="tab is-active" role="tab" id="tab-chat" aria-selected="true" aria-controls="panel-chat" data-tab="chat">사내 채팅방</button>
+      <button type="button" class="tab" role="tab" id="tab-floor" aria-selected="false" aria-controls="panel-floor" data-tab="floor" tabindex="-1">전체 평면도</button>
+      <button type="button" class="tab" role="tab" id="tab-office" aria-selected="false" aria-controls="panel-office" data-tab="office" tabindex="-1">대표실</button>
+      <button type="button" class="tab" role="tab" id="tab-content" aria-selected="false" aria-controls="panel-content" data-tab="content" tabindex="-1">콘텐츠팀</button>
+      <button type="button" class="tab" role="tab" id="tab-deals" aria-selected="false" aria-controls="panel-deals" data-tab="deals" tabindex="-1">공구·협업</button>
+      <button type="button" class="tab" role="tab" id="tab-finance" aria-selected="false" aria-controls="panel-finance" data-tab="finance" tabindex="-1">재무·숙소</button>
+    </nav>
+
+    <!-- ── 1. 사내 채팅방 ─────────────────── -->
+    <section class="card panel is-active" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
+      <div class="chat-head">
+        <span class="room-icon" aria-hidden="true">#</span>
+        <div class="chat-head-text">
+          <h2>온바이브 스튜디오</h2>
+          <p>AI 비서 연결 후 협업 메모가 표시됩니다.</p>
+        </div>
+      </div>
+
+      <div class="chat-list" id="chatList" aria-live="polite"></div>
+
+      <form class="composer" id="composer" autocomplete="off">
+        <div class="chips-row" id="authorChips" role="radiogroup" aria-label="작성자 선택">
+          <button type="button" class="chip is-active" role="radio" aria-checked="true" data-author="me">대표(나)</button>
+          <button type="button" class="chip" role="radio" aria-checked="false" data-author="pickle">비서 1</button>
+          <button type="button" class="chip" role="radio" aria-checked="false" data-author="yuju">비서 2</button>
+          <button type="button" class="chip" role="radio" aria-checked="false" data-author="claude">비서 3</button>
+        </div>
+        <div class="chips-row chips-quick" aria-label="빠른 문구">
+          <button type="button" class="chip quick-chip" data-quick="오늘 한 일 완료!">오늘 한 일 완료!</button>
+          <button type="button" class="chip quick-chip" data-quick="인수인계 확인">인수인계 확인</button>
+          <button type="button" class="chip quick-chip" data-quick="수고했어요🌸">수고했어요🌸</button>
+        </div>
+        <div class="composer-row">
+          <label class="sr-only" for="memoInput">협업 메모</label>
+          <input type="text" id="memoInput" class="memo-input" maxlength="600" placeholder="선택한 작성자 이름으로 협업 메모를 남기세요">
+          <button type="submit" class="btn-send">올리기</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- ── 2. 전체 평면도 ─────────────────── -->
+    <section class="card panel" id="panel-floor" role="tabpanel" aria-labelledby="tab-floor" hidden>
+      <div class="panel-head">
+        <h2>전체 평면도</h2>
+        <span>4개 공간 · 대표 + AI 비서</span>
+      </div>
+
+      <div class="floor-grid">
+        <article class="room room-office">
+          <div class="room-head">
+            <span class="room-icon" aria-hidden="true">🪑</span>
+            <div>
+              <h3>대표실</h3>
+              <p class="room-desc">대표 · 최종 결정과 결재</p>
+            </div>
+          </div>
+          <div class="room-people">
+            <span class="person"><span class="avatar av-me">대</span><span class="person-text"><strong>대표</strong><em>대표</em></span></span>
+            <span class="person"><span class="avatar av-pickle">AI</span><span class="person-text"><strong>AI 비서</strong><em>실장</em></span></span>
+          </div>
+          <div class="room-tags">
+            <span class="meta-pill">연동 대기</span>
+          </div>
+          <button type="button" class="room-enter" data-goto="office">대표실 들어가기 →</button>
+        </article>
+
+        <article class="room room-content">
+          <div class="room-head">
+            <span class="room-icon" aria-hidden="true">🎬</span>
+            <div>
+              <h3>콘텐츠팀</h3>
+              <p class="room-desc">콘텐츠 기획 · 제작</p>
+            </div>
+          </div>
+          <div class="room-people">
+            <span class="person"><span class="avatar av-yuju">AI</span><span class="person-text"><strong>AI 비서 1</strong><em>콘텐츠</em></span></span>
+            <span class="person"><span class="avatar av-claude">AI</span><span class="person-text"><strong>AI 비서 2</strong><em>기획 보조</em></span></span>
+          </div>
+          <div class="room-tags">
+            <span class="meta-pill">연동 대기</span>
+          </div>
+          <button type="button" class="room-enter" data-goto="content">콘텐츠팀 들어가기 →</button>
+        </article>
+
+        <article class="room room-deals">
+          <div class="room-head">
+            <span class="room-icon" aria-hidden="true">🤝</span>
+            <div>
+              <h3>공구·협업팀</h3>
+              <p class="room-desc">제안 · 계약 · 진행 관리</p>
+            </div>
+          </div>
+          <div class="room-people">
+            <span class="person"><span class="avatar av-pickle">AI</span><span class="person-text"><strong>AI 비서</strong><em>공구·협업</em></span></span>
+          </div>
+          <div class="room-tags">
+            <span class="meta-pill">연동 대기</span>
+          </div>
+          <button type="button" class="room-enter" data-goto="deals">공구·협업 들어가기 →</button>
+        </article>
+
+        <article class="room room-finance">
+          <div class="room-head">
+            <span class="room-icon" aria-hidden="true">🏠</span>
+            <div>
+              <h3>재무·숙소팀</h3>
+              <p class="room-desc">정산 · 세금계산서 · 숙소 운영</p>
+            </div>
+          </div>
+          <div class="room-people">
+            <span class="person"><span class="avatar av-pickle">AI</span><span class="person-text"><strong>AI 비서</strong><em>재무·운영</em></span></span>
+          </div>
+          <div class="room-tags">
+            <span class="meta-pill">연동 대기</span>
+          </div>
+          <button type="button" class="room-enter" data-goto="finance">재무·숙소 들어가기 →</button>
+        </article>
+      </div>
+    </section>
+
+    <!-- ── 3. 대표실 ─────────────────────── -->
+    <section class="card panel" id="panel-office" role="tabpanel" aria-labelledby="tab-office" hidden>
+      <div class="panel-head">
+        <h2>대표실</h2>
+        <span>대표님의 내 차례 <b class="mine-count" id="mineCount">0</b></span>
+      </div>
+      <p class="panel-desc">체크하면 완료로 저장돼요. Firebase를 연결하면 AI와 함께 동기화됩니다.</p>
+
+      <div class="checklist" id="checklist"></div>
+
+      <div class="sub-head">
+        <h3>오늘 맡긴 일</h3>
+        <span id="todayCount">0건</span>
+      </div>
+      <div class="task-list" id="taskList"></div>
+    </section>
+
+    <!-- ── 4. 콘텐츠팀 ─────────────────────── -->
+    <section class="card panel" id="panel-content" role="tabpanel" aria-labelledby="tab-content" hidden>
+      <div class="panel-head">
+        <h2>콘텐츠팀</h2>
+        <span>콘텐츠 현황</span>
+      </div>
+      <div class="empty-state" id="contentList">AI 비서 연결 후 콘텐츠 현황이 표시됩니다.</div>
+    </section>
+
+    <!-- ── 5. 공구·협업 ─────────────────────── -->
+    <section class="card panel" id="panel-deals" role="tabpanel" aria-labelledby="tab-deals" hidden>
+      <div class="panel-head">
+        <h2>공구·협업</h2>
+        <span>제안 · 계약 · 진행</span>
+      </div>
+      <div class="empty-state" id="dealsList">AI 비서 연결 후 공구·협업 현황이 표시됩니다.</div>
+    </section>
+
+    <!-- ── 6. 재무·숙소 ─────────────────────── -->
+    <section class="card panel" id="panel-finance" role="tabpanel" aria-labelledby="tab-finance" hidden>
+      <div class="panel-head">
+        <h2>재무·숙소</h2>
+        <span>정산 · 세금계산서 · 숙소 운영</span>
+      </div>
+      <div class="empty-state" id="financeList">AI 비서 연결 후 재무·숙소 현황이 표시됩니다.</div>
+    </section>
+
+    <footer class="foot">
+      온바이브 스튜디오
+    </footer>
+  </main>
+
+  <!-- ── 🔗 AI 연동 모달 ─────────────────────── -->
+  <div class="modal" id="modalConnect" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="connectTitle">
+      <div class="modal-head">
+        <h3 id="connectTitle">🔗 AI 연동 <small>Firebase Realtime Database</small></h3>
+        <button type="button" class="modal-x" data-close="modalConnect" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Firebase Realtime Database 주소를 넣으면 지금부터 이 페이지와 AI 비서가 <strong>같은 DB</strong>로 메모와 체크리스트를 주고받아요. 비워 두면 이 기기에만 저장돼요.</p>
+        <p class="conn-status" id="connStatus">현재 모드: 기기에 저장 중 (localStorage)</p>
+
+        <label class="field-label" for="dbUrlInput">Firebase Realtime Database URL</label>
+        <input id="dbUrlInput" class="text-input" type="url" inputmode="url" placeholder="https://YOUR-PROJECT-default-rtdb.firebaseio.com" autocomplete="off" spellcheck="false">
+        <p class="field-hint">주소 끝에 <code>.firebaseio.com</code> 또는 <code>.firebasedatabase.app</code>가 붙은 주소예요. 끝의 <code>/</code>는 빼고 넣어도 돼요.</p>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-primary" id="btnConnectSave">저장하고 연결</button>
+          <button type="button" class="btn btn-ghost" id="btnDisconnect">연결 해제</button>
+        </div>
+
+        <hr>
+
+        <h4>AI에게 전달할 연동 안내</h4>
+        <p class="modal-desc">아래 버튼을 누르면 안내문이 복사돼요. AI 비서에게 그대로 붙여 넣어 주세요.</p>
+        <div class="copy-row">
+          <button type="button" class="btn btn-copy" id="btnCopyGuide">📋 AI 연동 안내 복사</button>
+          <button type="button" class="btn btn-copy-ghost" id="btnCopyEndpoints">🔗 JSON 엔드포인트만 복사</button>
+        </div>
+        <pre class="guide-box" id="guidePreview"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── + 새 AI 초대 모달 ─────────────────────── -->
+  <div class="modal" id="modalInvite" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="inviteTitle">
+      <div class="modal-head">
+        <h3 id="inviteTitle">+ 새 AI 초대</h3>
+        <button type="button" class="modal-x" data-close="modalInvite" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <ol class="invite-steps">
+          <li><strong>🔗 AI 연동</strong>에서 Firebase Realtime Database 주소를 먼저 연결해요.</li>
+          <li>아래 <strong>초대 안내문 복사</strong>를 눌러 새 AI에게 그대로 전달해요.</li>
+          <li>새 AI가 <code>studio/messages.json</code>에 보고를 올리면 <strong>사내 채팅방</strong>에 바로 나타나요.</li>
+        </ol>
+        <div class="copy-row">
+          <button type="button" class="btn btn-copy" id="btnCopyInvite">📋 초대 안내문 복사</button>
+        </div>
+        <pre class="guide-box" id="invitePreview"></pre>
+        <p class="field-hint">새 AI가 쓰는 <code>author</code> 값은 자유롭게 정해도 돼요. 모르는 이름이어도 채팅방에 이름과 함께 표시됩니다.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js?v=2"></script>
+</body>
+</html>
